@@ -15,6 +15,7 @@
 //
 // Endpoints:
 //   GET  /health    saúde do servidor
+//   GET  /version   versão mais nova do jogo (pop-up de atualização no APK)
 //   GET  /          saúde (+ cliente compilado em ./public, se existir)
 //   POST /actions   {action, args} -> {result} | {error:{message}}
 //
@@ -409,6 +410,29 @@ const actions = {
     return { ok: true };
   },
 
+  // ----- backup de progresso vinculado ao e-mail Google (sem senha) -----
+  saveBackup(args) {
+    const email = String(args.email || "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 80) fail("E-mail inválido.");
+    const data = args.data;
+    if (!data || typeof data !== "object" || Array.isArray(data)) fail("Backup inválido.");
+    const clean = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (k.startsWith("dbz-") && typeof v === "string") clean[k] = v;
+    }
+    if (JSON.stringify(clean).length > 2_000_000) fail("Backup grande demais.");
+    db.backups = db.backups || {};
+    db.backups[email] = { data: clean, savedAt: Date.now() };
+    save();
+    return { ok: true, savedAt: db.backups[email].savedAt };
+  },
+  loadBackup(args) {
+    const email = String(args.email || "").trim().toLowerCase();
+    const b = (db.backups || {})[email];
+    if (!b) return { ok: true, data: null };
+    return { ok: true, data: b.data, savedAt: b.savedAt };
+  },
+
   // ----- jogadores / amigos -----
   registerPlayer(args) {
     const tok = token(args.token);
@@ -588,7 +612,7 @@ const actions = {
 };
 
 // ---------- HTTP ----------
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml", ".glb": "model/gltf-binary", ".mp3": "audio/mpeg", ".webmanifest": "application/manifest+json" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml", ".glb": "model/gltf-binary", ".mp3": "audio/mpeg", ".webmanifest": "application/manifest+json", ".apk": "application/vnd.android.package-archive", ".txt": "text/plain; charset=utf-8" };
 
 function sendJson(res, status, obj) {
   res.writeHead(status, {
@@ -670,12 +694,24 @@ const server = createServer((req, res) => {
     });
     return;
   }
+
+  // Atualização dentro do jogo: o APK pergunta aqui se há versão nova.
+  // Publicar atualização = subir o APK novo + versao.json atualizado
+  // no GitHub (ver COMO-ATUALIZAR.txt). Sem versao.json, responde a
+  // versão atual conhecida e nenhum pop-up aparece.
+  if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/version") {
+    const f = findClientFile("versao.json");
+    if (f) {
+      try { return sendJson(res, 200, JSON.parse(readFileSync(f, "utf8"))); } catch {}
+    }
+    return sendJson(res, 200, { versionCode: 19, versionName: "4.2-royale", apkUrl: "/DBRoyaleV42.apk", changes: ["Arena esticada ate o placar, rio no centro e naves mais distantes"] });
+  }
   if ((req.method === "GET" || req.method === "HEAD") && (url.pathname === "/health" || url.pathname === "/")) {
     // Cliente iPhone/PWA: aceita public/index.html OU index.html solto na raiz
     // (upload pelo celular no GitHub achata a pasta public/).
     if (url.pathname === "/" && serveClientFile(req, res, "index.html")) return;
     return sendJson(res, 200, {
-      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "3.2-ki-lento",
+      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "4.2-arena-esticada",
       jogadores: Object.keys(db.players).length,
       salas: Object.values(db.rooms).filter((r) => r.status !== "closed").length,
       agora: Date.now(),
