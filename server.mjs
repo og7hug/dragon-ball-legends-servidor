@@ -24,7 +24,7 @@
 
 import { createServer } from "node:http";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, normalize } from "node:path";
+import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -603,6 +603,44 @@ function sendJson(res, status, obj) {
   res.end(status === 204 ? "" : JSON.stringify(obj));
 }
 
+
+// ---------- cliente estático (public/ OU arquivos soltos na raiz) ----------
+// O upload pelo celular no GitHub pode achatar public/, sons/ e imagens/,
+// deixando index.html, main.js, *.mp3 e *.png todos soltos na raiz.
+// Por isso procuramos, nesta ordem: public/<caminho>, <caminho> na raiz,
+// public/<nome>, sons/<nome>, imagens/<nome> e <nome> solto na raiz.
+// Assim /sons/menu.mp3 e /imagens/icon-192.png funcionam nos dois casos.
+const BLOCKED_FILES = new Set(["server.mjs", "test.mjs", "data.json", "package.json", "dockerfile", "readme.md", ".gitignore"]);
+function findClientFile(rel) {
+  if (!rel || rel.includes("..")) return null;
+  const name = basename(rel);
+  if (!name || BLOCKED_FILES.has(name.toLowerCase())) return null;
+  if (!MIME[extname(name).toLowerCase()]) return null;
+  const candidates = [
+    join(PUBLIC_DIR, rel),
+    join(here, rel),
+    join(PUBLIC_DIR, name),
+    join(here, "sons", name),
+    join(here, "imagens", name),
+    join(PUBLIC_DIR, "sons", name),
+    join(PUBLIC_DIR, "imagens", name),
+    join(here, name),
+  ];
+  for (const file of candidates) {
+    const inside = file === here || file.startsWith(here + "/");
+    if (inside && existsSync(file)) return file;
+  }
+  return null;
+}
+function serveClientFile(req, res, rel) {
+  const file = findClientFile(rel);
+  if (!file) return false;
+  const data = readFileSync(file);
+  res.writeHead(200, { "content-type": MIME[extname(file).toLowerCase()], "access-control-allow-origin": "*", "content-length": data.length, "cache-control": "no-cache" });
+  res.end(req.method === "HEAD" ? undefined : data);
+  return true;
+}
+
 const server = createServer((req, res) => {
   const url = new URL(req.url || "/", "http://localhost");
   if (req.method === "OPTIONS") return sendJson(res, 204, {});
@@ -632,12 +670,10 @@ const server = createServer((req, res) => {
     });
     return;
   }
-  if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/")) {
-    // Se houver cliente compilado em ./public, serve ele na raiz.
-    if (url.pathname === "/" && existsSync(join(PUBLIC_DIR, "index.html"))) {
-      res.writeHead(200, { "content-type": MIME[".html"], "access-control-allow-origin": "*" });
-      return res.end(readFileSync(join(PUBLIC_DIR, "index.html")));
-    }
+  if ((req.method === "GET" || req.method === "HEAD") && (url.pathname === "/health" || url.pathname === "/")) {
+    // Cliente iPhone/PWA: aceita public/index.html OU index.html solto na raiz
+    // (upload pelo celular no GitHub achata a pasta public/).
+    if (url.pathname === "/" && serveClientFile(req, res, "index.html")) return;
     return sendJson(res, 200, {
       ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "3.2-ki-lento",
       jogadores: Object.keys(db.players).length,
@@ -645,10 +681,12 @@ const server = createServer((req, res) => {
       agora: Date.now(),
     });
   }
-  if (req.method === "GET") {
-    const rel = normalize(url.pathname).replace(/^\/+/, "");
-    const file = join(PUBLIC_DIR, rel);
-    if (file.startsWith(PUBLIC_DIR) && existsSync(file) && MIME[extname(file)]) {
+  if (req.method === "GET" || req.method === "HEAD") {
+    let rel = "";
+    try { rel = decodeURIComponent(url.pathname); } catch { rel = url.pathname; }
+    rel = normalize(rel).replace(/^\/+/, "");
+    const file = findClientFile(rel);
+    if (file) {
       const data = readFileSync(file);
       const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
       if (range) {
@@ -657,10 +695,10 @@ const server = createServer((req, res) => {
         end = Math.min(end, data.length - 1);
         if (start > end) { res.writeHead(416, { "content-range": `bytes */${data.length}` }); return res.end(); }
         res.writeHead(206, { "content-type": MIME[extname(file)], "access-control-allow-origin": "*", "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${data.length}`, "content-length": end - start + 1, "cache-control": "public, max-age=86400" });
-        return res.end(data.subarray(start, end + 1));
+        return res.end(req.method === "HEAD" ? undefined : data.subarray(start, end + 1));
       }
       res.writeHead(200, { "content-type": MIME[extname(file)], "access-control-allow-origin": "*", "accept-ranges": "bytes", "content-length": data.length, "cache-control": "public, max-age=86400" });
-      return res.end(data);
+      return res.end(req.method === "HEAD" ? undefined : data);
     }
     return sendJson(res, 404, { error: { message: "Não encontrado." } });
   }
