@@ -5159,3 +5159,8 @@ body::before{content:"";position:fixed;inset:-40% 0;pointer-events:none;z-index:
 #game .placar-info small{text-shadow:0 2px 6px rgba(0,0,0,.95),0 0 11px rgba(255,212,0,.9)}
 #game .placar-vs{text-shadow:0 2px 6px rgba(0,0,0,.95),0 0 12px rgba(255,45,149,.95)}
 #game .placar-final{border:none!important}
+
+/* v4.9: quadrados do menu clicáveis, sem o quadrado da gema */
+#wallet{grid-template-columns:repeat(4,minmax(0,1fr))}
+button.wchip{cursor:pointer;font:inherit;color:inherit;text-align:left;-webkit-tap-highlight-color:transparent}
+button.wchip:active{transform:scale(.96)}

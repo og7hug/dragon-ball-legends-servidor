@@ -12,7 +12,7 @@
 // ============================================================
 (function () {
   "use strict";
-  var FALLBACK_CODE = 25; // versionCode desta versão (web/iPhone)
+  var FALLBACK_CODE = 26; // versionCode desta versão (web/iPhone)
   var API = (window.GAME_CONFIG && window.GAME_CONFIG.apiBaseUrl) ||
             window.DBZ_SERVER_URL ||
             "https://dragon-ball-legends-servidor.onrender.com";
