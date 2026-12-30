@@ -730,14 +730,14 @@ const server = createServer((req, res) => {
     if (f) {
       try { return sendJson(res, 200, JSON.parse(readFileSync(f, "utf8"))); } catch {}
     }
-    return sendJson(res, 200, { versionCode: 20, versionName: "4.3-royale", apkUrl: "/DBRoyaleV43.apk", changes: ["Download da atualizacao robusto: retoma de onde parou, sem cancelar"] });
+    return sendJson(res, 200, { versionCode: 22, versionName: "4.5-royale", apkUrl: "/DBRoyaleV45.apk", changes: ["Placar sem bordas: nave rival totalmente visivel","Placar transparente, so nomes, fotos e cronometro"] });
   }
   if ((req.method === "GET" || req.method === "HEAD") && (url.pathname === "/health" || url.pathname === "/")) {
     // Cliente iPhone/PWA: aceita public/index.html OU index.html solto na raiz
     // (upload pelo celular no GitHub achata a pasta public/).
     if (url.pathname === "/" && serveClientFile(req, res, "index.html")) return;
     return sendJson(res, 200, {
-      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "4.3-download-robusto",
+      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "4.5-placar-sem-bordas",
       jogadores: Object.keys(db.players).length,
       salas: Object.values(db.rooms).filter((r) => r.status !== "closed").length,
       agora: Date.now(),
