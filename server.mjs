@@ -691,6 +691,67 @@ function serveClientFile(req, res, rel) {
   return true;
 }
 
+
+// APK em partes (v4.6): o GitHub pelo celular recusa arquivo >25MB e o
+// APK tem 35MB — era por isso que /DBRoyaleV45.apk dava 404 no Render e
+// a atualização dentro do jogo sempre errava. Agora sobem .part1/.part2
+// (~18MB cada) e o servidor junta as partes na hora de baixar, com Range.
+function findApkParts(rel) {
+  const name = basename(rel);
+  if (!name.toLowerCase().endsWith(".apk")) return null;
+  const parts = [];
+  for (let i = 1; i <= 9; i++) {
+    const cand = [join(here, name + ".part" + i), join(PUBLIC_DIR, name + ".part" + i)];
+    const f = cand.find((c) => existsSync(c));
+    if (!f) break;
+    parts.push({ file: f, size: statSync(f).size });
+  }
+  return parts.length ? parts : null;
+}
+function serveApkParts(req, res, rel) {
+  const parts = findApkParts(rel);
+  if (!parts) return false;
+  const size = parts.reduce((a, p) => a + p.size, 0);
+  const headers = { "content-type": "application/vnd.android.package-archive",
+    "access-control-allow-origin": "*", "accept-ranges": "bytes",
+    connection: "keep-alive", "content-encoding": "identity",
+    "cache-control": "public, max-age=86400, immutable" };
+  let start = 0, end = size - 1, status = 200;
+  const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+  if (range && (range[1] || range[2])) {
+    if (range[1]) { start = Number(range[1]); end = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1; }
+    else { const n = Number(range[2]); start = Math.max(0, size - n); }
+    if (start > end || start >= size) {
+      res.writeHead(416, { "content-range": `bytes */${size}`, "accept-ranges": "bytes" });
+      return res.end(), true;
+    }
+    status = 206; headers["content-range"] = `bytes ${start}-${end}/${size}`;
+  }
+  headers["content-length"] = end - start + 1;
+  res.writeHead(status, headers);
+  if (req.method === "HEAD") { res.end(); return true; }
+  // stream sequencial das partes, respeitando start/end globais
+  let offset = 0, idx = 0, stream = null, closed = false;
+  req.on("close", () => { closed = true; if (stream) stream.destroy(); });
+  const next = () => {
+    if (closed) return;
+    while (idx < parts.length) {
+      const p = parts[idx++];
+      const pStart = offset, pEnd = offset + p.size - 1; offset += p.size;
+      if (pEnd < start || pStart > end) continue;
+      const s0 = Math.max(0, start - pStart), s1 = Math.min(p.size - 1, end - pStart);
+      stream = createReadStream(p.file, { start: s0, end: s1, highWaterMark: 256 * 1024 });
+      stream.on("error", () => res.destroy());
+      stream.on("end", next);
+      stream.pipe(res, { end: false });
+      return;
+    }
+    res.end();
+  };
+  next();
+  return true;
+}
+
 const server = createServer((req, res) => {
   const url = new URL(req.url || "/", "http://localhost");
   if (req.method === "OPTIONS") return sendJson(res, 204, {});
@@ -730,14 +791,14 @@ const server = createServer((req, res) => {
     if (f) {
       try { return sendJson(res, 200, JSON.parse(readFileSync(f, "utf8"))); } catch {}
     }
-    return sendJson(res, 200, { versionCode: 22, versionName: "4.5-royale", apkUrl: "/DBRoyaleV45.apk", changes: ["Placar sem bordas: nave rival totalmente visivel","Placar transparente, so nomes, fotos e cronometro"] });
+    return sendJson(res, 200, { versionCode: 23, versionName: "4.6-royale", hot: true, apkUrl: "/DBRoyaleV46.apk", changes: ["Atualizacao dentro do jogo corrigida de vez","HP das naves laterais do oponente de volta"] });
   }
   if ((req.method === "GET" || req.method === "HEAD") && (url.pathname === "/health" || url.pathname === "/")) {
     // Cliente iPhone/PWA: aceita public/index.html OU index.html solto na raiz
     // (upload pelo celular no GitHub achata a pasta public/).
     if (url.pathname === "/" && serveClientFile(req, res, "index.html")) return;
     return sendJson(res, 200, {
-      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "4.5-placar-sem-bordas",
+      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "4.6-atualizacao-leve",
       jogadores: Object.keys(db.players).length,
       salas: Object.values(db.rooms).filter((r) => r.status !== "closed").length,
       agora: Date.now(),
@@ -747,6 +808,7 @@ const server = createServer((req, res) => {
     let rel = "";
     try { rel = decodeURIComponent(url.pathname); } catch { rel = url.pathname; }
     rel = normalize(rel).replace(/^\/+/, "");
+    if (serveApkParts(req, res, rel)) return;
     if (serveClientFile(req, res, rel)) return;
     return sendJson(res, 404, { error: { message: "Não encontrado." } });
   }
