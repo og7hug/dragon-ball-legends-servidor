@@ -1,1 +1,1 @@
-{"versionCode": 24, "versionName": "4.7-royale", "hot": true, "apkUrl": "/DBRoyaleV47.apk", "changes": ["Passe corrigido: +50 XP em toda batalha e em toda coleta de recompensa", "XP do passe salvo na hora, sem perder ao reabrir"]}
+{"versionCode": 25, "versionName": "4.8-royale", "hot": true, "apkUrl": "/DBRoyaleV48.apk", "changes": ["Passe corrigido: casa so libera quando o XP alcanca o nivel dela", "Resgatar nao desbloqueia a casa seguinte sem ponto", "Casa bloqueada mostra quantos XP faltam"]}
