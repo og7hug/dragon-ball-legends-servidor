@@ -1,1 +1,15 @@
-{"description":"Servidor online próprio do Dragon Ball Legends (salas 1x1, amigos por ID/apelido, X1) para o APK independente apontar via API_BASE_URL.","engines":{"node":">=18"},"main":"server.mjs","name":"dragon-ball-legends-servidor","private":true,"scripts":{"start":"node server.mjs","test":"node test.mjs"},"type":"module","version":"1.0.0"}
+{
+  "description": "Servidor online próprio do Dragon Ball: Royale (salas 1x1 por código, amigos por ID/apelido único, presença, X1, doar cartas) para o APK independente.",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.mjs",
+  "name": "dragon-ball-legends-servidor",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test.mjs"
+  },
+  "type": "module",
+  "version": "2.0.0"
+}

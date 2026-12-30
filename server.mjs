@@ -15,14 +15,8 @@
 //
 // Endpoints:
 //   GET  /health    saúde do servidor
-//   GET  /          saúde (+ cliente compilado em ./public ou na raiz
-//                   do projeto exportado, se existir)
+//   GET  /          saúde (+ cliente compilado em ./public, se existir)
 //   POST /actions   {action, args} -> {result} | {error:{message}}
-//
-// Este arquivo é o mesmo servidor que está no ar em
-// https://dragon-ball-legends-servidor.onrender.com (Render), com os
-// nomes de campo que o cliente atual espera (deckDeadline, hostName/
-// isFriend nas salas abertas, linkFriend por hostPlayerId).
 //
 // CORS aberto para o APK/WebView e para o navegador chamarem de qualquer
 // origem. Não há senha/chave: a identidade é o token do aparelho, igual
@@ -36,15 +30,11 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const DATA_FILE = process.env.DATA_FILE || join(here, "data.json");
 const PUBLIC_DIR = join(here, "public");
-// No projeto exportado o cliente compilado fica na raiz, um nível acima
-// de server/ — serve ele também, pra hospedar tudo num serviço só.
-const CLIENT_DIR = join(here, "..");
-const CLIENT_FILES = new Set(["index.html", "main.js", "game.css", "config.js"]);
 const PORT = Number(process.env.PORT || 3000);
 const READY_WINDOW_MS = 60 * 1000; // 1 minuto pra escolher o deck e dar OK
 
 // ---------- estado ----------
-let db = { rooms: {}, moves: [], players: {}, friendships: [], invites: [], nextMoveId: 1, nextLinkId: 1, nextInviteId: 1 };
+let db = { rooms: {}, moves: [], players: {}, friendships: [], invites: [], donations: [], nextMoveId: 1, nextLinkId: 1, nextInviteId: 1, nextDonationId: 1 };
 try {
   if (existsSync(DATA_FILE)) db = { ...db, ...JSON.parse(readFileSync(DATA_FILE, "utf8")) };
 } catch (e) {
@@ -92,6 +82,7 @@ function champs(v) {
   if (!Array.isArray(v) || v.length > 8) return [];
   return v.filter((c) => typeof c === "string" && c && c.length <= 40);
 }
+function kiMax(v) { const n = Math.floor(Number(v) || 13); return Math.min(20, Math.max(13, n)); }
 function roomCode(v) {
   // Aceita o código puro, com espaços/minúsculas, ou a mensagem inteira
   // colada do WhatsApp (procura um código de 6 letras/números dentro dela).
@@ -109,10 +100,9 @@ function publicRoom(r) {
     status: r.status, seed: r.seed, arena: r.arena, matchId: r.matchId,
     startAt: r.startAt, hostRematch: !!r.hostRematch, guestRematch: !!r.guestRematch,
     hostReady: !!r.hostReady, guestReady: !!r.guestReady,
-    // O cliente lê deckDeadline; readyDeadline fica por compatibilidade.
-    deckDeadline: r.readyDeadline || null,
-    readyDeadline: r.readyDeadline || null,
+    readyDeadline: r.readyDeadline || null, deckDeadline: r.readyDeadline || null,
     hostPlayerId: r.hostPlayerId || null, guestPlayerId: r.guestPlayerId || null,
+    hostKiMax: kiMax(r.hostKiMax), guestKiMax: kiMax(r.guestKiMax),
     createdAt: r.createdAt,
   };
 }
@@ -143,6 +133,8 @@ function beginMatch(room) {
   return room;
 }
 function cleanupOldRooms(now) {
+  db.invites = (db.invites || []).filter((i) => now - i.createdAt < 2 * 60 * 60 * 1000);
+  db.donations = (db.donations || []).filter((d) => !d.claimed || now - d.createdAt < 30 * 24 * 60 * 60 * 1000);
   for (const r of Object.values(db.rooms)) {
     if (r.updatedAt < now - 2 * 24 * 60 * 60 * 1000) {
       delete db.rooms[r.code];
@@ -160,12 +152,18 @@ function normPlayerId(raw) {
   return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
 }
 function publicPlayer(p) {
-  // Inclui presença e desde quando joga, para a tela "ver perfil".
+  const fresh = Date.now() - (p.lastSeenAt || 0) < 30 * 1000;
+  const presence = !fresh || p.presenceState === "offline" ? "offline" : (p.inMatch ? "inMatch" : "online");
   return {
     playerId: p.playerId, nickname: p.nickname, avatarId: p.avatarId,
     createdAt: p.createdAt, lastSeenAt: p.lastSeenAt,
-    online: Date.now() - (p.lastSeenAt || 0) < 90 * 1000,
+    online: presence !== "offline", inMatch: presence === "inMatch", presence,
   };
+}
+function touchPresence(me, args={}) {
+  me.lastSeenAt = Date.now();
+  me.presenceState = "online";
+  if (typeof args.inMatch === "boolean") me.inMatch = args.inMatch;
 }
 function playerByToken(tok) {
   const me = Object.values(db.players).find((p) => p.token === tok);
@@ -206,7 +204,9 @@ function friendsPayload(me) {
     if (from) invites.push({ id: inv.id, from: publicPlayer(from), roomCode: inv.roomCode, createdAt: inv.createdAt });
   }
   const byName = (a, b) => a.nickname.localeCompare(b.nickname);
-  return { me: publicPlayer(me), friends: friends.sort(byName), incoming: incoming.sort(byName), outgoing: outgoing.sort(byName), invites };
+  const donations = (db.donations||[]).filter(d=>d.toId===me.playerId && !d.claimed).map(d=>({id:d.id,fromId:d.fromId,from:db.players[d.fromId]?publicPlayer(db.players[d.fromId]):null,cardId:d.cardId,amount:d.amount,createdAt:d.createdAt}));
+  const donatedTotal = (db.donations||[]).filter(d=>d.fromId===me.playerId).reduce((a,d)=>a+d.amount,0);
+  return { me: publicPlayer(me), friends: friends.sort(byName), incoming: incoming.sort(byName), outgoing: outgoing.sort(byName), invites, donations, donatedTotal };
 }
 
 // ---------- ações ----------
@@ -225,6 +225,7 @@ const actions = {
       hostPlayerId: playerIdByToken(tok), guestPlayerId: null,
       hostDeck: myDeck, guestDeck: null,
       hostChamps: champs(args.champs), guestChamps: [],
+      hostKiMax: kiMax(args.kiMax), guestKiMax: 13,
       status: "lobby", seed: 1,
       arena: Number.isInteger(args.arena) ? Math.min(59, Math.max(0, args.arena)) : 0,
       matchId: 0, startAt: null, hostRematch: 0, guestRematch: 0,
@@ -249,13 +250,14 @@ const actions = {
     room.guestPlayerId = playerIdByToken(tok);
     room.guestDeck = deck(args.deck);
     room.guestChamps = champs(args.champs);
+    room.guestKiMax = kiMax(args.kiMax);
     if (room.status !== "playing") {
       room.status = "lobby";
       if (!rejoining) {
         // Entrou rival: começa o minuto pra escolher o deck e dar OK.
         room.hostReady = 0;
         room.guestReady = 0;
-        room.readyDeadline = Date.now() + READY_WINDOW_MS;
+        room.readyDeadline = null;
       }
     }
     room.updatedAt = Date.now();
@@ -291,18 +293,10 @@ const actions = {
       .filter((r) => r.status === "lobby" && !r.guestToken && r.hostPlayerId && friendIds.has(r.hostPlayerId))
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, 20)
-      .map((r) => {
-        const host = db.players[r.hostPlayerId] ? publicPlayer(db.players[r.hostPlayerId]) : null;
-        return {
-          code: r.code, arena: r.arena, createdAt: r.createdAt,
-          // Campos que o cliente atual lê na lista de salas abertas.
-          hostName: host ? host.nickname : r.hostName,
-          hostPlayerId: r.hostPlayerId || null,
-          hostAvatarId: host ? host.avatarId : null,
-          isFriend: true,
-          host: host || { nickname: r.hostName },
-        };
-      });
+      .map((r) => ({
+        code: r.code, arena: r.arena, createdAt: r.createdAt,
+        host: db.players[r.hostPlayerId] ? publicPlayer(db.players[r.hostPlayerId]) : { nickname: r.hostName },
+      }));
     save();
     return { rooms };
   },
@@ -321,8 +315,8 @@ const actions = {
     const room = loadRoom(roomCode(args.code));
     const role = roleOf(room, token(args.token));
     if (room.status !== "lobby") fail("O deck só muda antes da batalha começar.");
-    if (role === "host") { room.hostDeck = deck(args.deck); room.hostChamps = champs(args.champs); }
-    else { room.guestDeck = deck(args.deck); room.guestChamps = champs(args.champs); }
+    if (role === "host") { room.hostDeck = deck(args.deck); room.hostChamps = champs(args.champs); room.hostKiMax = kiMax(args.kiMax); }
+    else { room.guestDeck = deck(args.deck); room.guestChamps = champs(args.champs); room.guestKiMax = kiMax(args.kiMax); }
     room.updatedAt = Date.now();
     save();
     return { room: publicRoom(room) };
@@ -336,19 +330,21 @@ const actions = {
     const role = roleOf(room, token(args.token));
     if (room.status !== "lobby") fail("A sala não está esperando os decks agora.");
     if (args.deck) {
-      if (role === "host") { room.hostDeck = deck(args.deck); room.hostChamps = champs(args.champs); }
-      else { room.guestDeck = deck(args.deck); room.guestChamps = champs(args.champs); }
+      if (role === "host") { room.hostDeck = deck(args.deck); room.hostChamps = champs(args.champs); room.hostKiMax = kiMax(args.kiMax); }
+      else { room.guestDeck = deck(args.deck); room.guestChamps = champs(args.champs); room.guestKiMax = kiMax(args.kiMax); }
     }
     if (role === "host") room.hostReady = 1; else room.guestReady = 1;
     room.updatedAt = Date.now();
-    save();
-    return { room: publicRoom(room), bothReady: !!(room.hostReady && room.guestReady) };
+    const bothReady = !!(room.hostReady && room.guestReady && room.guestToken);
+    if (bothReady) beginMatch(room); else save();
+    return { room: publicRoom(room), bothReady };
   },
 
   startMatch(args) {
     const room = loadRoom(roomCode(args.code));
-    if (roleOf(room, token(args.token)) !== "host") fail("Só quem criou a sala pode iniciar a batalha.");
+    roleOf(room, token(args.token));
     if (!room.guestToken) fail("Espera seu amigo entrar na sala primeiro.");
+    if (room.status !== "playing" && !(room.hostReady && room.guestReady)) fail("A partida só começa quando os dois derem PRONTO.");
     if (room.status === "playing") return { room: publicRoom(room) };
     return { room: publicRoom(beginMatch(room)) };
   },
@@ -422,9 +418,9 @@ const actions = {
     let me = Object.values(db.players).find((p) => p.token === tok);
     const nicknameTaken = (nick, exceptId) =>
       Object.values(db.players).some((p) => p.nicknameNorm === normNickname(nick) && p.playerId !== exceptId);
-    // Apelido repetido não trava o registro: ganha um sufixo curto.
     const uniqueNickname = (base, exceptId) => {
       if (!nicknameTaken(base, exceptId)) return base;
+      if (args.explicitNickname) fail("Esse apelido já está em uso por outro jogador. Escolhe outro nick.");
       for (let i = 0; i < 20; i++) {
         const candidate = `${base.slice(0, 19)} ${randomCode(4)}`;
         if (!nicknameTaken(candidate, exceptId)) return candidate;
@@ -435,10 +431,10 @@ const actions = {
       let playerId = `${randomCode(4)}-${randomCode(4)}`;
       for (let i = 0; i < 10 && db.players[playerId]; i++) playerId = `${randomCode(4)}-${randomCode(4)}`;
       const nickname = uniqueNickname(wanted || `Guerreiro ${playerId.slice(0, 4)}`, null);
-      me = { playerId, token: tok, nickname, nicknameNorm: normNickname(nickname), avatarId, createdAt: now, updatedAt: now, lastSeenAt: now };
+      me = { playerId, token: tok, nickname, nicknameNorm: normNickname(nickname), avatarId, createdAt: now, updatedAt: now, lastSeenAt: now, presenceState: "online", inMatch: !!args.inMatch };
       db.players[playerId] = me;
     } else {
-      me.lastSeenAt = now;
+      touchPresence(me, args);
       me.avatarId = avatarId;
       if (wanted && normNickname(wanted) !== me.nicknameNorm) {
         me.nickname = uniqueNickname(wanted, me.playerId);
@@ -452,7 +448,37 @@ const actions = {
 
   getFriends(args) {
     const me = playerByToken(token(args.token));
-    me.lastSeenAt = Date.now();
+    touchPresence(me, args);
+    save();
+    return friendsPayload(me);
+  },
+  setPresence(args) {
+    const me = playerByToken(token(args.token));
+    if (args.state === "offline") { me.presenceState = "offline"; me.inMatch = false; me.lastSeenAt = Date.now(); }
+    else touchPresence(me, args);
+    save();
+    return friendsPayload(me);
+  },
+  donateCards(args) {
+    const me = playerByToken(token(args.token));
+    const friendId = normPlayerId(args.friendId);
+    const link = linkBetween(me.playerId, friendId);
+    if (!link || link.status !== "accepted") fail("Só dá pra doar pra amigo aceito.");
+    const cardId = str(args.cardId, 1, 48, "Carta inválida.");
+    const amount = Math.floor(Number(args.amount));
+    if (!Number.isInteger(amount) || amount < 1 || amount > 10) fail("Doa de 1 a 10 cópias por vez.");
+    db.donations = db.donations || [];
+    const donation = { id: db.nextDonationId++, fromId: me.playerId, toId: friendId, cardId, amount, createdAt: Date.now(), claimed: 0 };
+    db.donations.push(donation);
+    touchPresence(me, args);
+    save();
+    return { ...friendsPayload(me), donation: { id: donation.id, cardId, amount } };
+  },
+  claimDonations(args) {
+    const me = playerByToken(token(args.token));
+    const ids = Array.isArray(args.ids) ? args.ids.map(Number) : [];
+    for (const d of (db.donations||[])) if (d.toId === me.playerId && ids.includes(d.id)) d.claimed = 1;
+    touchPresence(me, args);
     save();
     return friendsPayload(me);
   },
@@ -524,8 +550,7 @@ const actions = {
   // Quem entra pelo link de convite já vira amigo aceito de quem convidou.
   linkFriend(args) {
     const me = playerByToken(token(args.token));
-    // O cliente manda hostPlayerId; inviterId é o nome antigo aceito.
-    const inviterId = normPlayerId(args.hostPlayerId || args.inviterId);
+    const inviterId = normPlayerId(args.inviterId);
     if (inviterId === me.playerId) return friendsPayload(me);
     const inviter = db.players[inviterId];
     if (!inviter) fail("Quem te convidou não foi encontrado neste servidor.");
@@ -572,6 +597,8 @@ function sendJson(res, status, obj) {
     "access-control-allow-headers": "content-type, authorization",
     "access-control-allow-methods": "GET,POST,OPTIONS",
     "access-control-max-age": "86400",
+    "cache-control": "no-store",
+    connection: "keep-alive",
   });
   res.end(status === 204 ? "" : JSON.stringify(obj));
 }
@@ -606,16 +633,13 @@ const server = createServer((req, res) => {
     return;
   }
   if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/")) {
-    // Se houver cliente compilado (./public ou raiz do projeto), serve
-    // ele na raiz; sem cliente, a raiz responde a saúde do servidor.
-    const indexFile = [join(PUBLIC_DIR, "index.html"), join(CLIENT_DIR, "index.html")]
-      .find((f) => existsSync(f));
-    if (url.pathname === "/" && indexFile) {
+    // Se houver cliente compilado em ./public, serve ele na raiz.
+    if (url.pathname === "/" && existsSync(join(PUBLIC_DIR, "index.html"))) {
       res.writeHead(200, { "content-type": MIME[".html"], "access-control-allow-origin": "*" });
-      return res.end(readFileSync(indexFile));
+      return res.end(readFileSync(join(PUBLIC_DIR, "index.html")));
     }
     return sendJson(res, 200, {
-      ok: true, jogo: "Dragon Ball Legends", servidor: "proprio",
+      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "3.2-ki-lento",
       jogadores: Object.keys(db.players).length,
       salas: Object.values(db.rooms).filter((r) => r.status !== "closed").length,
       agora: Date.now(),
@@ -623,12 +647,8 @@ const server = createServer((req, res) => {
   }
   if (req.method === "GET") {
     const rel = normalize(url.pathname).replace(/^\/+/, "");
-    const candidates = [join(PUBLIC_DIR, rel)];
-    if (CLIENT_FILES.has(rel)) candidates.push(join(CLIENT_DIR, rel));
-    const file = candidates.find(
-      (f) => (f.startsWith(PUBLIC_DIR) || CLIENT_FILES.has(rel)) && existsSync(f) && MIME[extname(f)],
-    );
-    if (file) {
+    const file = join(PUBLIC_DIR, rel);
+    if (file.startsWith(PUBLIC_DIR) && existsSync(file) && MIME[extname(file)]) {
       res.writeHead(200, { "content-type": MIME[extname(file)], "access-control-allow-origin": "*" });
       return res.end(readFileSync(file));
     }
@@ -637,6 +657,8 @@ const server = createServer((req, res) => {
   return sendJson(res, 405, { error: { message: "Método não suportado." } });
 });
 
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 server.listen(PORT, () => {
   console.log(`⚔ Dragon Ball Legends — servidor próprio na porta ${PORT}`);
   console.log(`   GET /health · POST /actions · banco em ${DATA_FILE}`);

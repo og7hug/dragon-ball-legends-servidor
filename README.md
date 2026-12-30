@@ -1,4 +1,4 @@
-# Servidor próprio — Dragon Ball Legends
+# Servidor próprio — Dragon Ball: Royale
 
 Este é o **servidor online independente** do jogo: salas 1×1 por código,
 amigos por ID ou apelido, desafio X1 e partida online. Com ele no ar, o
@@ -20,6 +20,9 @@ apelido**.
 > ⚠️ **Regra de ouro:** os dois jogadores precisam estar no **mesmo
 > servidor**. Sala e ID criados num servidor não existem no outro. É por
 > isso que todo mundo usa o mesmo APK apontando para o mesmo endereço.
+
+
+> **Atualização 2026-12-29 (v2):** presença verde/laranja/vermelha, nick explícito único, lista de amigos em tempo real (polling 3s no cliente), convite X1 firme, sala por código colado, partida só com os dois PRONTOS (sem contagem), doar cartas + claim. Teste: `node test.mjs` — 35 verificações.
 
 ## O que tem aqui
 
