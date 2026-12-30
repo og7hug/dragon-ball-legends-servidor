@@ -24,7 +24,7 @@
 // ao servidor original do jogo. Nunca coloque segredo no cliente/APK.
 
 import { createServer } from "node:http";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -659,9 +659,35 @@ function findClientFile(rel) {
 function serveClientFile(req, res, rel) {
   const file = findClientFile(rel);
   if (!file) return false;
-  const data = readFileSync(file);
-  res.writeHead(200, { "content-type": MIME[extname(file).toLowerCase()], "access-control-allow-origin": "*", "content-length": data.length, "cache-control": "no-cache" });
-  res.end(req.method === "HEAD" ? undefined : data);
+  // Streaming (v4.3): nunca carregar arquivo inteiro na memória.
+  // APK tem 35MB; readFileSync+res.end(buffer) estourava/timeout no
+  // Render free e o download do pop-up cancelava no meio.
+  const size = statSync(file).size;
+  const ext = extname(file).toLowerCase();
+  const headers = { "content-type": MIME[ext], "access-control-allow-origin": "*",
+    "accept-ranges": "bytes", connection: "keep-alive",
+    // sem compressão: APK já é zip; gzip quebrava content-length/retomada
+    "content-encoding": "identity",
+    "cache-control": ext === ".apk" ? "public, max-age=86400, immutable" : "no-cache" };
+  let start = 0, end = size - 1, status = 200;
+  const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+  if (range && (range[1] || range[2])) {
+    if (range[1]) { start = Number(range[1]); end = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1; }
+    else { const n = Number(range[2]); start = Math.max(0, size - n); }
+    if (start > end || start >= size) {
+      res.writeHead(416, { "content-range": `bytes */${size}`, "accept-ranges": "bytes" });
+      return res.end(), true;
+    }
+    status = 206;
+    headers["content-range"] = `bytes ${start}-${end}/${size}`;
+  }
+  headers["content-length"] = end - start + 1;
+  res.writeHead(status, headers);
+  if (req.method === "HEAD") { res.end(); return true; }
+  const stream = createReadStream(file, { start, end, highWaterMark: 256 * 1024 });
+  stream.on("error", () => res.destroy());
+  req.on("close", () => stream.destroy());
+  stream.pipe(res);
   return true;
 }
 
@@ -704,14 +730,14 @@ const server = createServer((req, res) => {
     if (f) {
       try { return sendJson(res, 200, JSON.parse(readFileSync(f, "utf8"))); } catch {}
     }
-    return sendJson(res, 200, { versionCode: 19, versionName: "4.2-royale", apkUrl: "/DBRoyaleV42.apk", changes: ["Arena esticada ate o placar, rio no centro e naves mais distantes"] });
+    return sendJson(res, 200, { versionCode: 20, versionName: "4.3-royale", apkUrl: "/DBRoyaleV43.apk", changes: ["Download da atualizacao robusto: retoma de onde parou, sem cancelar"] });
   }
   if ((req.method === "GET" || req.method === "HEAD") && (url.pathname === "/health" || url.pathname === "/")) {
     // Cliente iPhone/PWA: aceita public/index.html OU index.html solto na raiz
     // (upload pelo celular no GitHub achata a pasta public/).
     if (url.pathname === "/" && serveClientFile(req, res, "index.html")) return;
     return sendJson(res, 200, {
-      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "4.2-arena-esticada",
+      ok: true, jogo: "Dragon Ball: Royale", servidor: "proprio", versao: "4.3-download-robusto",
       jogadores: Object.keys(db.players).length,
       salas: Object.values(db.rooms).filter((r) => r.status !== "closed").length,
       agora: Date.now(),
@@ -721,21 +747,7 @@ const server = createServer((req, res) => {
     let rel = "";
     try { rel = decodeURIComponent(url.pathname); } catch { rel = url.pathname; }
     rel = normalize(rel).replace(/^\/+/, "");
-    const file = findClientFile(rel);
-    if (file) {
-      const data = readFileSync(file);
-      const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
-      if (range) {
-        let start = range[1] ? Number(range[1]) : 0;
-        let end = range[2] ? Number(range[2]) : data.length - 1;
-        end = Math.min(end, data.length - 1);
-        if (start > end) { res.writeHead(416, { "content-range": `bytes */${data.length}` }); return res.end(); }
-        res.writeHead(206, { "content-type": MIME[extname(file)], "access-control-allow-origin": "*", "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${data.length}`, "content-length": end - start + 1, "cache-control": "public, max-age=86400" });
-        return res.end(req.method === "HEAD" ? undefined : data.subarray(start, end + 1));
-      }
-      res.writeHead(200, { "content-type": MIME[extname(file)], "access-control-allow-origin": "*", "accept-ranges": "bytes", "content-length": data.length, "cache-control": "public, max-age=86400" });
-      return res.end(req.method === "HEAD" ? undefined : data);
-    }
+    if (serveClientFile(req, res, rel)) return;
     return sendJson(res, 404, { error: { message: "Não encontrado." } });
   }
   return sendJson(res, 405, { error: { message: "Método não suportado." } });
