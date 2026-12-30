@@ -588,7 +588,7 @@ const actions = {
 };
 
 // ---------- HTTP ----------
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml", ".glb": "model/gltf-binary" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml", ".glb": "model/gltf-binary", ".mp3": "audio/mpeg", ".webmanifest": "application/manifest+json" };
 
 function sendJson(res, status, obj) {
   res.writeHead(status, {
@@ -649,8 +649,18 @@ const server = createServer((req, res) => {
     const rel = normalize(url.pathname).replace(/^\/+/, "");
     const file = join(PUBLIC_DIR, rel);
     if (file.startsWith(PUBLIC_DIR) && existsSync(file) && MIME[extname(file)]) {
-      res.writeHead(200, { "content-type": MIME[extname(file)], "access-control-allow-origin": "*" });
-      return res.end(readFileSync(file));
+      const data = readFileSync(file);
+      const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+      if (range) {
+        let start = range[1] ? Number(range[1]) : 0;
+        let end = range[2] ? Number(range[2]) : data.length - 1;
+        end = Math.min(end, data.length - 1);
+        if (start > end) { res.writeHead(416, { "content-range": `bytes */${data.length}` }); return res.end(); }
+        res.writeHead(206, { "content-type": MIME[extname(file)], "access-control-allow-origin": "*", "accept-ranges": "bytes", "content-range": `bytes ${start}-${end}/${data.length}`, "content-length": end - start + 1, "cache-control": "public, max-age=86400" });
+        return res.end(data.subarray(start, end + 1));
+      }
+      res.writeHead(200, { "content-type": MIME[extname(file)], "access-control-allow-origin": "*", "accept-ranges": "bytes", "content-length": data.length, "cache-control": "public, max-age=86400" });
+      return res.end(data);
     }
     return sendJson(res, 404, { error: { message: "Não encontrado." } });
   }
